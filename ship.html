@@ -60,12 +60,16 @@ const SRC = ['分倉批號', '出貨檔', '排序', '首列', '出貨單號', '�
  * 藍雀出貨明細的欄位：[藍雀表頭, 從哪個欄位來, 只填首列?]。來源空字串＝固定留空（Word 4.7）。
  * 待確認：藍雀範本實際的欄位順序。拿到範本表頭後只改這裡。
  */
+/* 藍雀出貨明細：依藍雀範本「20261020 Backbone富華倉出貨明細.xlsx」工作表1 的 A–W 欄（Yen 12/9 提供）。
+   [表頭（照範本一字不差）, 來源欄, 只填訂單第一列, 格式]；格式 num＝數字、date＝Excel 日期 yyyy/mm/dd、ymd＝數字 yyyyMMdd */
 const LANQUE_COLUMNS = [
-  ['訂單編號', '出貨單號', true], ['收件人姓名', '收件人', true], ['收件人地址', '地址', true], ['收件人電話', '電話', true],
-  ['指定通路', '', true], ['來回件', '來回件', true], ['訂單備註', '訂單備註', true], ['預約出貨日', '預約出貨日', true],
-  ['超商門市店號', '', true], ['訂單金額', '', true], ['是否代收貨款', '', true],
-  ['品號', '品號', false], ['品名(出貨明細)', '', false], ['數量', '數量', false], ['倉別', '', false], ['批號', '批號', false],
-  ['效期', '效期', false], ['單品備註', '', false], ['批號', '批號', false], ['到貨日期', '', false], ['內部備註', '', false], ['額外單號', '', false]
+  ['訂單編號*', '出貨單號', true], ['指定通路', '', true], ['收件人姓名*', '收件人', true], ['地址*', '地址', true],
+  ['電話*', '電話', true], ['來回件', '來回件', true], ['超商門市店號(超取必填)', '', true], ['訂單金額(超取必填)', '', true],
+  ['是否代收貨款(Y/N)\n(超取付款可不填)', '', true], ['來回件', '', true],
+  ['品號*', '品號', false], ['品名', '', false], ['倉別', '', false], ['數量*', '數量', false, 'num'],
+  ['效期限制(截止日)', '效期', false, 'date'], ['批號', '批號', false], ['單品備註', '', false], ['批號', '批號', false],
+  ['訂單備註', '訂單備註', true], ['到貨日期', '', true], ['內部備註', '', true], ['額外單號', '', true],
+  ['預約出貨日', '預約出貨日', true, 'ymd']
 ];
 
 /* 協洋出貨（大榮格式）：協洋規則工作表1 的 14 欄。[表頭, 來源]；以 = 開頭的是固定值 */
@@ -163,7 +167,24 @@ function buildLanque(rows) {
     const first = val(r, '首列') === '是';
     aoa.push(LANQUE_COLUMNS.map(c => (c[1] === '' || (c[2] && !first)) ? '' : val(r, c[1])));
   }
-  return sheetFrom(aoa, [LANQUE_COLUMNS.findIndex(c => c[0] === '數量')]);
+  const ws = sheetFrom(aoa, []);
+  LANQUE_COLUMNS.forEach((c, C) => {
+    if (!c[3]) { return; }
+    for (let R = 1; R < aoa.length; R++) {
+      const cell = ws[XLSX.utils.encode_cell({ r: R, c: C })];
+      if (!cell || cell.v === '') { continue; }
+      const t = String(cell.v).trim();
+      if (c[3] === 'num' && !isNaN(Number(t))) { cell.t = 'n'; cell.v = Number(t); continue; }
+      const m = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/.exec(t);
+      if (!m) { continue; }
+      if (c[3] === 'ymd') { cell.t = 'n'; cell.v = Number(m[1] + m[2].padStart(2, '0') + m[3].padStart(2, '0')); }
+      if (c[3] === 'date') {
+        const serial = (Date.UTC(+m[1], +m[2] - 1, +m[3]) - Date.UTC(1899, 11, 30)) / 86400000;
+        cell.t = 'n'; cell.v = serial; cell.z = 'yyyy/mm/dd';
+      }
+    }
+  });
+  return ws;
 }
 
 function buildHy(rows, ymd) {
