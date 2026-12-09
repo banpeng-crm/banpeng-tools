@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>M3 出貨明細轉檔（Ragic 出貨明細 → 各倉 Excel）</title>
+<!--
+  用途：把 Ragic「出貨明細」（測試 /m2/20）下載的 CSV 或 xlsx，轉成給藍雀、協洋、浤盛的 Excel：
+    Backbone出貨明細(富華倉)、Wavebone出貨明細(榮安倉)、富華自取、榮安自取（藍雀格式）
+    協洋出貨（大榮格式，14 欄）、協洋每日庫存出統計、浤盛送組清單
+  - 在自己的瀏覽器裡處理，檔案不會上傳到任何地方。讀寫 Excel 用 SheetJS（vendor/xlsx.full.min.js，Apache-2.0，0.18.5）。
+  - 只轉「狀態＝未送」的列；有好幾個分倉批號時，用下拉選單選一批。
+  - 欄位順序在下面的 LANQUE_COLUMNS、HY_COLUMNS，依 specs/M3-倉庫出貨單產出.md 第 3.1、4.1 節。
+  - 限制：SheetJS 免費版不能寫字型、底色，協洋規則第十節「Arial 10、置中」沒有套用。
+  2026-12-09 Claude
+-->
+<style>
+  body { font-family: -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif; max-width: 880px; margin: 32px auto; padding: 0 20px; color: #222; line-height: 1.6; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .sub { color: #666; margin-top: 0; }
+  .drop { border: 2px dashed #999; border-radius: 8px; padding: 28px; text-align: center; background: #fafafa; cursor: pointer; }
+  .drop.over { background: #eef6ff; border-color: #3a7bd5; }
+  table { border-collapse: collapse; width: 100%; margin-top: 16px; }
+  th, td { border: 1px solid #ddd; padding: 6px 8px; text-align: left; font-size: 14px; }
+  th { background: #f3f3f3; }
+  .err { color: #c62828; } .warn { color: #b26a00; }
+  button { font-size: 15px; padding: 6px 14px; cursor: pointer; }
+  select { font-size: 15px; padding: 4px; }
+  ol { padding-left: 20px; }
+</style>
+<script src="vendor/xlsx.full.min.js"></script>
+</head>
+<body>
+<h1>M3 出貨明細轉檔</h1>
+<p class="sub">Ragic「出貨明細」下載的檔案丟進來，直接產出給藍雀、協洋、浤盛的 Excel。</p>
+
+<ol>
+  <li>在 Ragic 分倉作業按「產出出貨明細」。</li>
+  <li>到「出貨明細」篩選分倉批號、狀態＝未送 → 下載（CSV 或 Excel 都可以）。</li>
+  <li>把下載的檔案拖進下面的框，按每個檔案的「下載」。</li>
+  <li>寄出後回到分倉作業按「標記已送倉」。</li>
+</ol>
+
+<div class="drop" id="drop">把檔案拖到這裡，或點這裡選檔（csv、xlsx）<input type="file" id="file" accept=".csv,.xlsx,.xls,.txt" hidden></div>
+<p id="pick" hidden>分倉批號：<select id="job"></select></p>
+<table id="list" hidden>
+  <thead><tr><th>檔案</th><th>單數</th><th>列數</th><th></th></tr></thead>
+  <tbody></tbody>
+</table>
+<p id="msg"></p>
+
+<script>
+'use strict';
+/* Ragic 出貨明細的欄位名稱（下載檔的標題） */
+const SRC = ['分倉批號', '出貨檔', '排序', '首列', '出貨單號', '銷售訂單編號', '案號', '銷售管道', '出貨方式', '收件人', '電話', '地址',
+  '品號', '品名', '數量', '批號', '效期', '來回件', '訂單備註', '預約出貨日', '協洋備註', '貨品內容', '希望配送時段', '假日配送', '才數',
+  '狀態', '建立時間'];
+
+/*
+ * 藍雀出貨明細的欄位：[藍雀表頭, 從哪個欄位來, 只填首列?]。來源空字串＝固定留空（Word 4.7）。
+ * 待確認：藍雀範本實際的欄位順序。拿到範本表頭後只改這裡。
+ */
+const LANQUE_COLUMNS = [
+  ['訂單編號', '出貨單號', true], ['收件人姓名', '收件人', true], ['收件人地址', '地址', true], ['收件人電話', '電話', true],
+  ['指定通路', '', true], ['來回件', '來回件', true], ['訂單備註', '訂單備註', true], ['預約出貨日', '預約出貨日', true],
+  ['超商門市店號', '', true], ['訂單金額', '', true], ['是否代收貨款', '', true],
+  ['品號', '品號', false], ['品名(出貨明細)', '', false], ['數量', '數量', false], ['倉別', '', false], ['批號', '批號', false],
+  ['效期', '效期', false], ['單品備註', '', false], ['批號', '批號', false], ['到貨日期', '', false], ['內部備註', '', false], ['額外單號', '', false]
+];
+
+/* 協洋出貨（大榮格式）：協洋規則工作表1 的 14 欄。[表頭, 來源]；以 = 開頭的是固定值 */
+const HY_COLUMNS = [
+  ['下單日', '#下單日'], ['出貨日', ''], ['收貨人', '收件人'], ['備註', '協洋備註'], ['希望配送時段', '希望配送時段'], ['假日配送', '假日配送'],
+  ['貨品內容', '貨品內容'], ['地址', '地址'], ['收貨人電話1', '電話'], ['收貨人電話2', ''], ['件數', '數量'], ['才數', '才數'],
+  ['指送日期', '預約出貨日'], ['指定出貨廠商', '']
+];
+
+const ASM_COLUMNS = [['出貨單號', '出貨單號'], ['銷售訂單編號', '銷售訂單編號'], ['案號', '案號'], ['收件人', '收件人'], ['電話', '電話'],
+  ['地址（倉庫取貨）', '地址'], ['品號', '品號'], ['品名', '品名'], ['數量', '數量'], ['訂單備註', '訂單備註'], ['預約出貨日', '預約出貨日']];
+
+const FILES = [
+  { key: '富華出貨明細', name: 'Backbone出貨明細(富華倉)', kind: 'lanque' },
+  { key: '榮安出貨明細', name: 'Wavebone出貨明細(榮安倉)', kind: 'lanque' },
+  { key: '富華自取', name: 'Backbone出貨明細(富華自取)', kind: 'lanque' },
+  { key: '榮安自取', name: 'Wavebone出貨明細(榮安自取)', kind: 'lanque' },
+  { key: '協洋出貨', name: '協洋出貨(大榮格式)', kind: 'hy' },
+  { key: '協洋出貨', name: '協洋每日庫存出統計', kind: 'hyStat' },
+  { key: '*送組', name: '浤盛送組清單', kind: 'asm' }
+];
+
+let ROWS = [];
+
+function norm(s) { return String(s == null ? '' : s).replace(/^﻿/, '').replace(/\s+/g, '').trim(); }
+function val(r, k) { return r[k] == null ? '' : String(r[k]).trim(); }
+
+function readFile(file) {
+  return file.arrayBuffer().then(buf => {
+    let wb;
+    if (/\.(csv|txt)$/i.test(file.name)) {
+      let text = new TextDecoder('utf-8').decode(buf).replace(/^﻿/, '');
+      wb = XLSX.read(text, { type: 'string', raw: true });
+    } else {
+      wb = XLSX.read(buf, { type: 'array', raw: true });
+    }
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
+    let h = -1;
+    for (let i = 0; i < Math.min(aoa.length, 5); i++) {
+      const names = aoa[i].map(norm);
+      if (names.indexOf('出貨檔') >= 0 && names.indexOf('品號') >= 0) { h = i; break; }
+    }
+    if (h < 0) { throw new Error('找不到「出貨檔」「品號」欄，這不是 Ragic 出貨明細的下載檔'); }
+    const head = aoa[h].map(norm);
+    const missing = SRC.filter(k => head.indexOf(k) < 0);
+    const rows = [];
+    for (let i = h + 1; i < aoa.length; i++) {
+      const r = {};
+      head.forEach((k, j) => { if (k) { r[k] = aoa[i][j]; } });
+      if (val(r, '出貨檔') === '') { continue; }
+      rows.push(r);
+    }
+    return { rows, missing };
+  });
+}
+
+function ymdOf(rows) {
+  for (const r of rows) {
+    const m = /^(CITIE|BB)-(\d{8})-/.exec(val(r, '出貨單號'));
+    if (m) { return m[2]; }
+  }
+  for (const r of rows) {
+    const m = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/.exec(val(r, '建立時間'));
+    if (m) { return m[1] + m[2].padStart(2, '0') + m[3].padStart(2, '0'); }
+  }
+  const d = new Date();
+  return '' + d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+}
+
+function sortRows(rows) {
+  return rows.slice().sort((a, b) => (Number(val(a, '排序')) || 0) - (Number(val(b, '排序')) || 0));
+}
+
+/* 全部寫成文字格（電話、編號不會被 Excel 吃掉開頭的 0），數量、才數寫成數字 */
+function sheetFrom(aoa, numCols) {
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+  for (let R = 1; R <= range.e.r; R++) {
+    for (let C = 0; C <= range.e.c; C++) {
+      const ref = XLSX.utils.encode_cell({ r: R, c: C });
+      const cell = ws[ref];
+      if (!cell) { continue; }
+      if (numCols.indexOf(C) >= 0 && cell.v !== '' && !isNaN(Number(cell.v))) { cell.t = 'n'; cell.v = Number(cell.v); }
+      else { cell.t = 's'; cell.v = String(cell.v); }
+    }
+  }
+  ws['!cols'] = aoa[0].map(() => ({ wch: 14 }));
+  return ws;
+}
+
+function buildLanque(rows) {
+  const aoa = [LANQUE_COLUMNS.map(c => c[0])];
+  for (const r of sortRows(rows)) {
+    const first = val(r, '首列') === '是';
+    aoa.push(LANQUE_COLUMNS.map(c => (c[1] === '' || (c[2] && !first)) ? '' : val(r, c[1])));
+  }
+  return sheetFrom(aoa, [LANQUE_COLUMNS.findIndex(c => c[0] === '數量')]);
+}
+
+function buildHy(rows, ymd) {
+  const day = ymd.slice(0, 4) + '/' + ymd.slice(4, 6) + '/' + ymd.slice(6, 8);
+  const aoa = [HY_COLUMNS.map(c => c[0])];
+  for (const r of sortRows(rows)) {
+    aoa.push(HY_COLUMNS.map(c => c[1] === '#下單日' ? day : (c[1] === '' ? '' : val(r, c[1]))));
+  }
+  return sheetFrom(aoa, [4, 5, 10, 11]);
+}
+
+/* 協洋每日庫存出統計：每個品號一個區塊，標題「品號（品名）」，欄位 下單日期｜案名（管道_收件人）｜數量｜入庫 */
+function buildHyStat(rows, ymd) {
+  const day = ymd.slice(0, 4) + '/' + ymd.slice(4, 6) + '/' + ymd.slice(6, 8);
+  const by = {};
+  const order = [];
+  for (const r of sortRows(rows)) {
+    const k = val(r, '品號');
+    if (!by[k]) { by[k] = []; order.push(k); }
+    by[k].push(r);
+  }
+  const aoa = [];
+  const merges = [];
+  for (const k of order) {
+    const name = val(by[k][0], '品名');
+    merges.push({ s: { r: aoa.length, c: 0 }, e: { r: aoa.length, c: 3 } });
+    aoa.push([k + (name ? '（' + name + '）' : ''), '', '', '']);
+    aoa.push(['下單日期', '案名（管道_收件人）', '數量', '入庫']);
+    for (const r of by[k]) {
+      const ch = val(r, '協洋備註').split('_')[0];
+      aoa.push([day, ch + '_' + val(r, '收件人'), Number(val(r, '數量')) || val(r, '數量'), '']);
+    }
+    aoa.push(['', '', '', '']);
+  }
+  const ws = XLSX.utils.aoa_to_sheet(aoa.length ? aoa : [['沒有協洋的單']]);
+  ws['!merges'] = merges;
+  ws['!cols'] = [{ wch: 14 }, { wch: 28 }, { wch: 8 }, { wch: 8 }];
+  return ws;
+}
+
+function buildAsm(rows) {
+  const aoa = [ASM_COLUMNS.map(c => c[0])];
+  for (const r of sortRows(rows)) { aoa.push(ASM_COLUMNS.map(c => val(r, c[1]))); }
+  return sheetFrom(aoa, [8]);
+}
+
+function rowsOf(f, rows) {
+  if (f.key === '*送組') { return rows.filter(r => val(r, '出貨方式') === '送組'); }
+  return rows.filter(r => val(r, '出貨檔') === f.key);
+}
+
+function download(f, rows, ymd) {
+  let ws;
+  if (f.kind === 'lanque') { ws = buildLanque(rows); }
+  else if (f.kind === 'hy') { ws = buildHy(rows, ymd); }
+  else if (f.kind === 'hyStat') { ws = buildHyStat(rows, ymd); }
+  else { ws = buildAsm(rows); }
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, f.kind === 'hyStat' ? '工作表1' : '1');
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+  a.download = ymd + '_' + f.name + '.xlsx';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+function render() {
+  const job = document.getElementById('job').value;
+  const rows = ROWS.filter(r => val(r, '分倉批號') === job && (val(r, '狀態') === '' || val(r, '狀態') === '未送'));
+  const ymd = ymdOf(rows);
+  const tb = document.querySelector('#list tbody');
+  tb.innerHTML = '';
+  for (const f of FILES) {
+    const rs = rowsOf(f, rows);
+    if (rs.length === 0) { continue; }
+    const orders = new Set(rs.map(r => val(r, '銷售訂單編號'))).size;
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td>' + ymd + '_' + f.name + '.xlsx</td><td>' + orders + '</td><td>' + rs.length + '</td><td></td>';
+    const b = document.createElement('button');
+    b.textContent = '下載';
+    b.onclick = () => download(f, rs, ymd);
+    tr.lastChild.appendChild(b);
+    tb.appendChild(tr);
+  }
+  document.getElementById('list').hidden = false;
+  document.getElementById('msg').textContent = tb.children.length ? '' : '這一批沒有「未送」的列。';
+}
+
+function handle(file) {
+  const msg = document.getElementById('msg');
+  msg.className = '';
+  readFile(file).then(res => {
+    ROWS = res.rows;
+    const jobs = [...new Set(ROWS.map(r => val(r, '分倉批號')))].sort();
+    const sel = document.getElementById('job');
+    sel.innerHTML = jobs.map(j => '<option>' + j.replace(/</g, '&lt;') + '</option>').join('');
+    sel.value = jobs[jobs.length - 1];
+    document.getElementById('pick').hidden = jobs.length <= 1;
+    render();
+    if (res.missing.length) {
+      msg.className = 'warn';
+      msg.textContent = '下載檔少了這些欄位，Excel 裡會是空的：' + res.missing.join('、') + '（Ragic 下載時請選全部欄位）';
+    }
+  }).catch(e => { msg.className = 'err'; msg.textContent = '讀檔失敗：' + e.message; });
+}
+
+const drop = document.getElementById('drop');
+const input = document.getElementById('file');
+drop.onclick = () => input.click();
+input.onchange = () => { if (input.files[0]) { handle(input.files[0]); } };
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) { handle(e.dataTransfer.files[0]); } };
+document.getElementById('job').onchange = render;
+</script>
+</body>
+</html>
