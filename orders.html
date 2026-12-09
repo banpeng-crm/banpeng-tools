@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>M2 平台訂單整理（原始匯出檔 → 一個 CSV）</title>
+<!--
+  用途：把 momo（xls）、PChome（UTF-16 CSV，第 1 列是警語）、好市多（xlsx）、CyberBiz（xlsx）的原始訂單匯出檔，
+  以及班朋自己填的「其他來源訂單範本.xlsx」，整理成一個 Ragic「平台訂單暫存」可以直接匯入的 CSV。
+  - 在自己的瀏覽器裡處理，檔案不會上傳到任何地方。讀 xls／xlsx 用 SheetJS（vendor/xlsx.full.min.js，Apache-2.0，0.18.5），和本頁放在一起，不連外部網路。
+  - 輸出：UTF-8（不加 BOM）、第一列是「平台訂單暫存」的欄位名稱、日期 yyyy/MM/dd、PChome 的 ="…" 已拿掉。
+  - 對應 Ragic 匯入範本「M2 平台訂單（整理後）」。說明見 specs/M2-平台訂單匯出格式.md。
+  - 不在這裡排除列：已出貨、已取消等由「轉換並分倉」判斷，原因會寫在暫存表的轉換訊息。
+  2026-12-09 Claude
+-->
+<style>
+  body { font-family: -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif; max-width: 880px; margin: 32px auto; padding: 0 20px; color: #222; line-height: 1.6; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .sub { color: #666; margin-top: 0; }
+  .drop { border: 2px dashed #999; border-radius: 8px; padding: 28px; text-align: center; background: #fafafa; cursor: pointer; }
+  .drop.over { background: #eef6ff; border-color: #3a7bd5; }
+  table { border-collapse: collapse; width: 100%; margin-top: 16px; }
+  th, td { border: 1px solid #ddd; padding: 6px 8px; text-align: left; font-size: 14px; }
+  th { background: #f3f3f3; }
+  .ok { color: #1a7f37; } .err { color: #c62828; } .warn { color: #b26a00; }
+  button { font-size: 16px; padding: 8px 18px; margin-top: 16px; cursor: pointer; }
+  ol { padding-left: 20px; }
+</style>
+<script src="vendor/xlsx.full.min.js"></script>
+</head>
+<body>
+<h1>M2 平台訂單整理</h1>
+<p class="sub">平台後台匯出的原始檔直接丟進來，不用另存 CSV、不用刪警語列。可以一次丟好幾個平台。</p>
+
+<ol>
+  <li>把要匯入的檔案一起拖進下面的框（momo xls、PChome csv、好市多 xlsx、CyberBiz xlsx、其他來源訂單範本 xlsx 都可以）。</li>
+  <li>看表格裡每個檔案認出來的平台和列數對不對。</li>
+  <li>按「下載整理檔」，到 Ragic「平台訂單暫存 → 工具 → 從檔案匯入資料」選範本「M2 平台訂單（整理後）」上傳。</li>
+</ol>
+
+<div class="drop" id="drop">把檔案拖到這裡，或點這裡選檔（xls、xlsx、csv，可多選）<input type="file" id="file" accept=".xls,.xlsx,.csv,.txt" multiple hidden></div>
+
+<table id="list" hidden>
+  <thead><tr><th>檔案</th><th>平台</th><th>訂單列數</th><th>檢查</th></tr></thead>
+  <tbody></tbody>
+</table>
+<button id="dl" hidden>下載整理檔</button>
+<p id="msg"></p>
+
+<script>
+'use strict';
+// 輸出欄位 = Ragic「平台訂單暫存」（/m2/8）的欄位名稱
+const OUT_COLS = ['來源平台', '平台訂單編號', '訂單日期', '收件人', '電話', '地址', '出貨方式', '平台商品編號', '平台商品規格',
+  '平台品名', '數量', '單價', '備註', '商品販售代號', '平台訂單狀態', '平台出貨狀態'];
+
+/*
+ * 各平台：怎麼認（標題裡要有的欄位）、標題在第幾列之內、每個輸出欄位從哪些原始欄位來（多個就用空白接起來）。
+ * 欄位名稱比對前會拿掉空白和換行，momo 的「配送狀態\n(說明參考Desc)」只要寫開頭「配送狀態」。
+ * 依據：2026-10-30 四個平台的原始匯出檔，見 specs/M2-平台訂單匯出格式.md。
+ */
+const PLATFORMS = [
+  { name: 'momo', must: ['單名編號', '品號', '轉單日'],
+    map: { '平台訂單編號': ['訂單編號'], '訂單日期': ['轉單日'], '收件人': ['收件人姓名'], '電話': ['收件人電話'], '地址': ['收件人地址'],
+      '平台商品編號': ['品號'], '平台商品規格': ['單名編號'], '平台品名': ['品名', '單品詳細'], '數量': ['數量'], '單價': ['售價(含稅)'],
+      '備註': ['客戶配送需求'], '平台訂單狀態': ['配送狀態'] } },
+  { name: 'PChome', must: ['應出貨數量', '轉單日期', '確認'],
+    map: { '平台訂單編號': ['訂單編號'], '訂單日期': ['轉單日期'], '收件人': ['收貨人'], '電話': ['收貨人手機'], '地址': ['收貨地址(訂單編號)'],
+      '平台商品規格': ['商品規格'], '平台品名': ['商品名稱'], '數量': ['應出貨數量'], '單價': ['單位成本'], '備註': ['備註'],
+      '平台訂單狀態': ['確認'] },
+    fallback: { '電話': ['收貨人市話'], '地址': ['收貨地址'] } },
+  { name: 'Costco', must: ['好市多產品編號', '訂單號碼', 'Remaining'],
+    map: { '平台訂單編號': ['訂單號碼'], '訂單日期': ['訂單日期'], '收件人': ['姓名'], '電話': ['連絡電話1'],
+      '地址': ['郵遞區號', '道路或街名', '街號', 'Line3'], '平台商品編號': ['廠商商品編號'], '平台品名': ['商品名稱'],
+      '數量': ['Remaining'], '平台訂單狀態': ['狀態'] } },
+  { name: 'CyberBiz', must: ['SKU', '商品款式', '出貨狀態'],
+    map: { '平台訂單編號': ['訂單編號'], '訂單日期': ['時間'], '收件人': ['收件人名稱'], '電話': ['收件人電話'], '地址': ['收件人地址'],
+      '出貨方式': ['出貨方式'], '平台商品編號': ['SKU'], '平台商品規格': ['商品款式'], '平台品名': ['商品名稱'], '數量': ['數量'],
+      '單價': ['商品售價'], '備註': ['備註'], '平台訂單狀態': ['訂單狀態'], '平台出貨狀態': ['出貨狀態'] } },
+  // 其他來源訂單範本.xlsx：「來源」填 Ragic 銷售管道名稱（Line、員工購買…），直接填商品販售代號
+  { name: '其他', must: ['來源', '來源訂單編號', '商品販售代號'],
+    map: { '來源平台': ['來源'], '平台訂單編號': ['來源訂單編號'], '訂單日期': ['訂單日期'], '收件人': ['收件人'], '電話': ['電話'], '地址': ['地址'],
+      '出貨方式': ['出貨方式'], '商品販售代號': ['商品販售代號'], '數量': ['數量'], '單價': ['單價'], '備註': ['備註'] } }
+];
+const DATE_OUT = ['訂單日期'];
+
+const files = []; // {name, platform, rows: [outRow], problems: [], notes: []}
+const $ = (id) => document.getElementById(id);
+const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, '');
+
+/* PChome 的值包成 ="…"（CSV 裡寫成 "=""…"""） */
+function unwrap(v) {
+  let s = String(v == null ? '' : v).trim();
+  const m = /^="(.*)"$/.exec(s);
+  if (m) { s = m[1].trim(); }
+  return s;
+}
+
+/* ---------- 文字檔（CSV／TSV）---------- */
+function decodeText(buf) {
+  const b = new Uint8Array(buf);
+  if (b[0] === 0xFF && b[1] === 0xFE) { return new TextDecoder('utf-16le').decode(b.subarray(2)); }
+  if (b[0] === 0xFE && b[1] === 0xFF) { return new TextDecoder('utf-16be').decode(b.subarray(2)); }
+  if (b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) { return new TextDecoder('utf-8').decode(b.subarray(3)); }
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch (e) { /* 不是 UTF-8 */ }
+  return new TextDecoder('big5').decode(b);   // 台灣 Excel 另存的 CSV 常是 Big5
+}
+
+function parseDelimited(text, delim) {
+  const rows = []; let row = []; let cur = ''; let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else { q = false; } } else { cur += c; }
+    } else if (c === '"' && cur === '') { q = true; }
+    else if (c === delim) { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') { i++; }
+      row.push(cur); rows.push(row); row = []; cur = '';
+    } else { cur += c; }
+  }
+  if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+}
+
+function textToRows(text) {
+  const firstLines = text.split(/\r?\n/).slice(0, 10).join('\n');
+  const delim = (firstLines.split('\t').length > firstLines.split(',').length) ? '\t' : ',';
+  return parseDelimited(text, delim);
+}
+
+/* ---------- Excel（xls／xlsx）---------- */
+function excelToRows(buf) {
+  const wb = XLSX.read(new Uint8Array(buf), { type: 'array', cellDates: false, cellText: false });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  return XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: false });
+}
+
+function pad(n) { return (n < 10 ? '0' : '') + n; }
+function toDate(v) {
+  if (typeof v === 'number' && v > 20000 && v < 80000) {   // Excel 日期序號
+    const d = XLSX.SSF.parse_date_code(v);
+    return d.y + '/' + pad(d.m) + '/' + pad(d.d);
+  }
+  const s = unwrap(v);
+  const m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(s);
+  return m ? m[1] + '/' + pad(+m[2]) + '/' + pad(+m[3]) : s;
+}
+function cellText(v) {
+  if (typeof v === 'number') { return String(v); }
+  return unwrap(v).replace(/\r?\n/g, ' ');
+}
+
+/* ---------- 認平台、轉欄位 ---------- */
+function detect(rows) {
+  for (let r = 0; r < Math.min(rows.length, 10); r++) {
+    const hdr = rows[r].map(norm);
+    for (const p of PLATFORMS) {
+      if (p.must.every((m) => hdr.some((h) => h === norm(m) || h.indexOf(norm(m)) === 0))) {
+        return { p, headerRow: r, hdr };
+      }
+    }
+  }
+  return null;
+}
+
+function colIndex(hdr, name) {
+  const n = norm(name);
+  let i = hdr.indexOf(n);
+  if (i < 0) { i = hdr.findIndex((h) => h.indexOf(n) === 0); }
+  return i;
+}
+
+function convert(name, rows) {
+  const f = { name, platform: '', rows: [], problems: [], notes: [] };
+  const d = detect(rows);
+  if (!d) { f.problems.push('認不出是哪個平台的檔案（標題列對不上 momo、PChome、好市多、CyberBiz、其他來源範本）'); return f; }
+  const p = d.p; f.platform = p.name;
+  if (d.headerRow > 0) { f.notes.push('略過標題前 ' + d.headerRow + ' 列（例如 PChome 的警語）'); }
+  const idx = {}; const missing = [];
+  for (const col of OUT_COLS) {
+    const srcs = p.map[col] || [];
+    idx[col] = srcs.map((s) => colIndex(d.hdr, s)).filter((i) => i >= 0);
+    if (idx[col].length === 0 && p.fallback && p.fallback[col]) {
+      idx[col] = p.fallback[col].map((s) => colIndex(d.hdr, s)).filter((i) => i >= 0);
+    }
+    if (srcs.length && idx[col].length === 0) { missing.push(srcs.join('／')); }
+  }
+  if (missing.length) { f.problems.push('缺少欄位：' + missing.join('、')); }
+  const orderCol = idx['平台訂單編號'][0];
+  let skippedKeys = 0;
+  for (let r = d.headerRow + 1; r < rows.length; r++) {
+    const src = rows[r];
+    if (!src || src.every((v) => String(v).trim() === '')) { continue; }
+    const orderNo = orderCol >= 0 ? cellText(src[orderCol]) : '';
+    if (p.name === 'Costco' && orderNo === 'purchaseOrder.poNumber') { skippedKeys++; continue; }   // 第 2 列英文欄位鍵
+    if (orderNo === '') { continue; }
+    const out = {};
+    for (const col of OUT_COLS) {
+      const parts = idx[col].map((i) => (DATE_OUT.indexOf(col) >= 0 ? toDate(src[i]) : cellText(src[i]))).filter((s) => s !== '');
+      out[col] = parts.join(' ');
+    }
+    if (p.name !== '其他') { out['來源平台'] = p.name; }
+    if (p.name === '其他' && out['來源平台'] === '') { f.problems.push('第 ' + (r + 1) + ' 列「來源」空白'); }
+    f.rows.push(out);
+  }
+  if (skippedKeys) { f.notes.push('略過英文欄位鍵 ' + skippedKeys + ' 列'); }
+  if (f.rows.length === 0) { f.problems.push('沒有訂單資料'); }
+  return f;
+}
+
+async function readFile(file) {
+  const buf = await file.arrayBuffer();
+  const b = new Uint8Array(buf.slice(0, 8));
+  const isZip = b[0] === 0x50 && b[1] === 0x4B;                       // xlsx
+  const isOle = b[0] === 0xD0 && b[1] === 0xCF && b[2] === 0x11;      // 舊版 xls
+  let rows;
+  if (isZip || isOle) {
+    if (typeof XLSX === 'undefined') { return { name: file.name, platform: '', rows: [], problems: ['讀 Excel 的程式沒有載入，請重新整理頁面'], notes: [] }; }
+    rows = excelToRows(buf);
+  } else {
+    rows = textToRows(decodeText(buf));
+  }
+  return convert(file.name, rows);
+}
+
+/* ---------- 畫面 ---------- */
+function render() {
+  const tb = $('list').querySelector('tbody');
+  tb.innerHTML = '';
+  for (const f of files) {
+    const tr = document.createElement('tr');
+    const td = (t, cls) => { const c = document.createElement('td'); c.textContent = t; if (cls) { c.className = cls; } tr.appendChild(c); };
+    td(f.name);
+    td(f.platform || '—', f.platform ? '' : 'err');
+    td(String(f.rows.length));
+    const msgs = f.problems.concat(f.notes);
+    td(f.problems.length ? msgs.join('；') : ('OK' + (f.notes.length ? '（' + f.notes.join('；') + '）' : '')), f.problems.length ? 'err' : 'ok');
+    tb.appendChild(tr);
+  }
+  $('list').hidden = files.length === 0;
+  const bad = files.filter((f) => f.problems.length);
+  const total = files.reduce((s, f) => s + f.rows.length, 0);
+  const dup = {};
+  files.forEach((f) => { if (f.platform) { dup[f.platform] = (dup[f.platform] || 0) + 1; } });
+  const dupNames = Object.keys(dup).filter((k) => dup[k] > 1 && k !== '其他');
+  $('dl').hidden = files.length === 0 || total === 0;
+  $('dl').disabled = bad.length > 0;
+  let msg = '';
+  if (bad.length) { msg = '有檔案有問題（紅字），請先拿掉或換檔。'; }
+  else if (files.length) { msg = '共 ' + total + ' 列，按「下載整理檔」。'; }
+  if (dupNames.length) { msg += ' 注意：' + dupNames.join('、') + ' 有兩個檔案，確認不是同一份匯了兩次。'; }
+  $('msg').textContent = msg;
+  $('msg').className = bad.length ? 'err' : (dupNames.length ? 'warn' : '');
+}
+
+async function addFiles(list) {
+  for (const file of list) {
+    try { files.push(await readFile(file)); }
+    catch (e) { files.push({ name: file.name, platform: '', rows: [], problems: ['讀不出來：' + e.message], notes: [] }); }
+  }
+  render();
+}
+
+function csvCell(v) {
+  const s = String(v == null ? '' : v);
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+function download() {
+  const lines = [OUT_COLS.join(',')];
+  for (const f of files) { for (const r of f.rows) { lines.push(OUT_COLS.map((c) => csvCell(r[c])).join(',')); } }
+  const blob = new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });   // 不加 BOM：Ragic 範本遇到 BOM 會認不出第一欄
+  const d = new Date();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = '平台訂單整理_' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+const drop = $('drop');
+drop.addEventListener('click', () => $('file').click());
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); addFiles(Array.from(e.dataTransfer.files)); });
+$('file').addEventListener('change', (e) => { const l = Array.from(e.target.files); e.target.value = ''; addFiles(l); });
+$('dl').addEventListener('click', download);
+</script>
+</body>
+</html>

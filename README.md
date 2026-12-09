@@ -1,7 +1,10 @@
-# 庫存合併工具
+# 班朋 M2 小工具
 
-把藍雀匯出的兩個倉庫存檔（xlsx 或 csv）合成一個 Ragic 可以直接匯入的 CSV。
+檔案只在瀏覽器裡處理，不會上傳到任何地方；這個 repo 不放任何資料。
 
-- 網頁：https://banpeng-crm.github.io/banpeng-tools/
-- 檔案只在瀏覽器裡處理，不會上傳到任何地方；這個 repo 不放任何資料。
-- 原始檔在 banpeng repo 的 `tools/M2-藍雀庫存合併.html`，改那邊再複製過來成 `index.html`。
+| 工具 | 網頁 | 原始檔（banpeng repo） |
+| --- | --- | --- |
+| 藍雀庫存合併（富華＋榮安 → 一個 CSV） | https://banpeng-crm.github.io/banpeng-tools/ | `tools/M2-藍雀庫存合併.html` → 複製成 `index.html` |
+| 平台訂單整理（momo、PChome、好市多、CyberBiz、其他來源 → 一個 CSV） | https://banpeng-crm.github.io/banpeng-tools/orders.html | `tools/M2-平台訂單整理.html` → 複製成 `orders.html` |
+
+改 banpeng repo 那邊再複製過來。`vendor/xlsx.full.min.js` 是 SheetJS 0.18.5（Apache-2.0，授權見 `vendor/SheetJS-LICENSE.txt`），用來讀 xls／xlsx。
