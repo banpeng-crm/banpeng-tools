@@ -267,6 +267,25 @@ function download(f, rows, ymd) {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 
+/* 協洋要 Excel 也要 PDF（訪談 10/16；提案書：協洋接單軟體不能串接就維持產出 Excel 與 PDF）。
+   開一個和 Excel 同欄位的表格頁，叫出瀏覽器列印，目的地選「另存為 PDF」。A4 橫式、Arial 10、置中。 */
+function printPdf(f, rows, ymd) {
+  const aoa = XLSX.utils.sheet_to_json(buildHy(rows, ymd), { header: 1, raw: false, defval: '' });
+  const esc = t => String(t).replace(/&/g, '&' + 'amp;').replace(/</g, '&' + 'lt;').replace(/\n/g, '<br>');
+  const html = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(ymd + '_' + f.name) + '</title><style>' +
+    '@page { size: A4 landscape; margin: 10mm; } body { font-family: Arial, "PingFang TC", "Microsoft JhengHei", sans-serif; font-size: 10pt; margin: 0; }' +
+    'table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid #000; padding: 3px 4px; text-align: center; vertical-align: middle; font-size: 10pt; }' +
+    'th { background: #eee; } tr { page-break-inside: avoid; } thead { display: table-header-group; }</style></head><body><table><thead><tr>' +
+    aoa[0].map(h => '<th>' + esc(h) + '</th>').join('') + '</tr></thead><tbody>' +
+    aoa.slice(1).map(r => '<tr>' + aoa[0].map((_, i) => '<td>' + esc(r[i] == null ? '' : r[i]) + '</td>').join('') + '</tr>').join('') +
+    '</tbody></table></body></html>';
+  const w = window.open('', '_blank');
+  if (!w) { alert('瀏覽器擋了新視窗，請允許這個網頁開新視窗後再按一次 PDF'); return; }
+  w.document.open(); w.document.write(html); w.document.close();
+  w.focus();
+  setTimeout(() => w.print(), 300);
+}
+
 function render() {
   const job = document.getElementById('job').value;
   const rows = ROWS.filter(r => val(r, '分倉批號') === job && (val(r, '狀態') === '' || val(r, '狀態') === '未送'));
@@ -283,6 +302,14 @@ function render() {
     b.textContent = '下載';
     b.onclick = () => download(f, rs, ymd);
     tr.lastChild.appendChild(b);
+    if (f.kind === 'hy') {
+      const p = document.createElement('button');
+      p.textContent = 'PDF';
+      p.style.marginLeft = '6px';
+      p.title = '開列印畫面，目的地選「另存為 PDF」';
+      p.onclick = () => printPdf(f, rs, ymd);
+      tr.lastChild.appendChild(p);
+    }
     tb.appendChild(tr);
   }
   document.getElementById('list').hidden = false;
