@@ -243,7 +243,7 @@ function download(f, rows, ymd) {
   else if (f.kind === 'hyStat') { ws = buildHyStat(rows, ymd); }
   else { ws = buildAsm(rows); }
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, f.kind === 'hyStat' ? '工作表1' : '1');
+  XLSX.utils.book_append_sheet(wb, ws, (f.kind === 'hyStat' || f.kind === 'lanque') ? '工作表1' : '1');
   const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
