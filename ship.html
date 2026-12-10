@@ -27,9 +27,24 @@
   button { font-size: 15px; padding: 6px 14px; cursor: pointer; }
   select { font-size: 15px; padding: 4px; }
   ol { padding-left: 20px; }
+  .poPage { width: 1080px; padding: 0; background: #fff; font-family: "Times New Roman", "PMingLiU", "Songti TC", "Noto Serif TC", serif; color: #000; }
+  table.po { border-collapse: collapse; width: 1080px; table-layout: fixed; margin: 0; }
+  table.po th, table.po td { border: 1px solid #000; padding: 2px 3px; text-align: center; vertical-align: middle; font-size: 13px; line-height: 1.3; word-break: break-all; background: #fff; font-weight: normal; }
+  table.po th.sub { font-size: 11px; }
+  table.po td.co { font-size: 15px; height: 26px; }
+  table.po td.case { font-size: 15px; }
+  table.po td.k { font-size: 11px; text-align: left; padding-left: 8px; }
+  table.po tr.g td { background: #f2f2f2; }
+  table.po td.item { font-size: 14px; }
+  table.po td.addr { text-align: left; font-size: 12px; }
+  table.po .red { color: #d00; }
+  table.po tr:nth-child(n+7) td { height: 84px; }
 </style>
 <!-- xlsx-js-style 1.2.0（SheetJS 0.18.5 加上儲存格樣式，Apache-2.0），協洋檔要 Arial 10 置中 -->
 <script src="vendor/xlsx-js-style.bundle.js"></script>
+<!-- 協洋訂購單 PDF：html2canvas 1.4.1 把版面畫成圖、jsPDF 2.5.2 存成 PDF（都是 MIT） -->
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
 </head>
 <body>
 <h1>M3 出貨明細轉檔</h1>
@@ -44,6 +59,7 @@
 
 <div class="drop" id="drop">把檔案拖到這裡，或點這裡選檔（csv、xlsx）<input type="file" id="file" accept=".csv,.xlsx,.xls,.txt" hidden></div>
 <p id="pick" hidden>分倉批號：<select id="job"></select></p>
+<p>協洋訂購單的下單人：<input id="orderer" size="24" placeholder="例如 古奇 0912…">（印在 PDF 右上角，這台電腦會記住）</p>
 <table id="list" hidden>
   <thead><tr><th>檔案</th><th>單數</th><th>列數</th><th></th></tr></thead>
   <tbody></tbody>
@@ -90,10 +106,12 @@ const FILES = [
   { key: '榮安自取', name: 'Wavebone出貨明細(榮安自取)', kind: 'lanque' },
   { key: '協洋出貨', name: '協洋出貨(大榮格式)', kind: 'hy' },
   { key: '協洋出貨', name: '協洋每日庫存出統計', kind: 'hyStat' },
+  { key: '協洋出貨', name: '協洋訂購單', kind: 'hyPdf', ext: 'pdf' },
   { key: '*送組', name: '浤盛送組清單', kind: 'asm' }
 ];
 
 let ROWS = [];
+try { document.getElementById('orderer').value = localStorage.getItem('bp_m3_orderer') || ''; } catch (e) { /* 略過 */ }
 
 function norm(s) { return String(s == null ? '' : s).replace(/^﻿/, '').replace(/\s+/g, '').trim(); }
 function val(r, k) { return r[k] == null ? '' : String(r[k]).trim(); }
@@ -251,6 +269,11 @@ function rowsOf(f, rows) {
 }
 
 function download(f, rows, ymd) {
+  if (f.kind === 'hyPdf') {
+    buildHyPdf(rows, ymd).then(res => res.doc.save(ymd + '_' + f.name + '.pdf'))
+      .catch(e => { document.getElementById('msg').textContent = 'PDF 產生失敗：' + e.message; });
+    return;
+  }
   let ws;
   if (f.kind === 'lanque') { ws = buildLanque(rows); }
   else if (f.kind === 'hy') { ws = styleArialCenter(buildHy(rows, ymd)); }
@@ -267,6 +290,95 @@ function download(f, rows, ymd) {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 
+/*
+ * 協洋訂購單 PDF（Yen 12/10 提供 20261022 範例）：協洋要 Excel 也要 PDF。
+ * 一個案名一組（管道_庫存出），一頁 5 個項次；同一張單的品項不拆頁，收件人資訊只寫在該單第一個項次。
+ * 庫存出品項：編號欄合併寫「品號（品名）」，出貨方式＝庫存出，備註＝品號＋訂單備註括號內容。
+ * 待確認：客製單（型號、頭枕…分欄）M2 不自動分協洋，這裡不處理；範例右下的公司章沒有放。
+ */
+function hyOrderPages(rows, ymd) {
+  const groups = {};
+  const order = [];
+  for (const r of sortRows(rows)) {
+    const ch = val(r, '協洋備註').split('_')[0] || val(r, '銷售管道');
+    const key = ch + '_庫存出';
+    if (!groups[key]) { groups[key] = []; order.push(key); }
+    groups[key].push(r);
+  }
+  const pages = [];
+  for (const key of order) {
+    const byOrder = [];
+    const idx = {};
+    for (const r of groups[key]) {
+      const so = val(r, '銷售訂單編號');
+      if (idx[so] == null) { idx[so] = byOrder.length; byOrder.push([]); }
+      byOrder[idx[so]].push(r);
+    }
+    let cur = null;
+    for (const items of byOrder) {
+      for (let i = 0; i < items.length; i++) {
+        if (!cur || cur.items.length === 5 || (i === 0 && items.length <= 5 && cur.items.length + items.length > 5)) {
+          cur = { caseName: key, items: [] };
+          pages.push(cur);
+        }
+        cur.items.push({ r: items[i], first: i === 0 || cur.items.length === 0 });
+      }
+    }
+  }
+  return pages;
+}
+
+function hyOrderHtml(pg, ymd, orderer) {
+  const esc = t => String(t == null ? '' : t).replace(/&/g, '&' + 'amp;').replace(/</g, '&' + 'lt;').replace(/\n/g, '<br>');
+  const day = ymd.slice(0, 4) + '/' + ymd.slice(4, 6) + '/' + ymd.slice(6, 8);
+  let h = '<table class="po"><colgroup><col style="width:36px">' + '<col style="width:50px">'.repeat(8) + '<col style="width:58px">'.repeat(3) +
+    '<col style="width:42px"><col style="width:56px"><col style="width:130px"><col style="width:242px"></colgroup>';
+  h += '<tr><td colspan="16" class="co">班朋實業有限公司</td></tr>';
+  h += '<tr><th rowspan="3">案名</th><td colspan="14" rowspan="3" class="case">' + esc(pg.caseName) + '</td><td class="k">種類　訂購單</td></tr>';
+  h += '<tr><td class="k">日期　' + day + '</td></tr><tr><td class="k">下單人　' + esc(orderer) + '</td></tr>';
+  h += '<tr><th rowspan="2">項次</th><th colspan="8">編號</th><th colspan="3">顏色</th><th rowspan="2">數量</th><th rowspan="2">出貨方式</th><th rowspan="2">備註</th><th rowspan="2">地址</th></tr>';
+  h += '<tr>' + ['型號', '頭枕', '扶手', '底盤', '椅腳', '椅輪', '椅背', '椅座', '頭枕', '椅背', '椅座'].map(t => '<th class="sub">' + t + '</th>').join('') + '</tr>';
+  for (let i = 0; i < 5; i++) {
+    const it = pg.items[i];
+    const cls = i % 2 === 0 ? ' class="g"' : '';
+    if (!it) { h += '<tr' + cls + '><td>' + (i + 1) + '</td>' + '<td></td>'.repeat(15) + '</tr>'; continue; }
+    const r = it.r;
+    const name = val(r, '品名');
+    const note = val(r, '訂單備註');
+    const inner = [];
+    note.replace(/[\[(（]([^\])）]*)[\])）]/g, (m, x) => { if (x.trim()) { inner.push('（' + x.trim() + '）'); } return m; });
+    const addr = it.first ? [val(r, '收件人'), val(r, '電話'), val(r, '地址')].filter(x => x).join('\n') : '';
+    h += '<tr' + cls + '><td>' + (i + 1) + '</td><td colspan="8" class="item">' + esc(val(r, '品號') + (name ? '（' + name + '）' : '')) + '</td>' +
+      '<td></td><td></td><td></td><td>' + esc(val(r, '數量')) + '</td><td>庫存出</td>' +
+      '<td>' + esc(val(r, '品號')) + (inner.length ? '<br><span class="red">' + esc(inner.join('')) + '</span>' : '') + '</td>' +
+      '<td class="addr">' + esc(addr) + '</td></tr>';
+  }
+  return h + '</table>';
+}
+
+async function buildHyPdf(rows, ymd) {
+  const orderer = document.getElementById('orderer').value.trim();
+  try { localStorage.setItem('bp_m3_orderer', orderer); } catch (e) { /* 無痕模式存不了，略過 */ }
+  const pages = hyOrderPages(rows, ymd);
+  const host = document.createElement('div');
+  host.style.cssText = 'position:fixed;left:-10000px;top:0;';
+  document.body.appendChild(host);
+  const doc = new window.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  try {
+    for (let i = 0; i < pages.length; i++) {
+      host.innerHTML = '<div class="poPage">' + hyOrderHtml(pages[i], ymd, orderer) + '</div>';
+      const canvas = await html2canvas(host.firstChild, { scale: 2, backgroundColor: '#ffffff' });
+      if (i > 0) { doc.addPage('a4', 'landscape'); }
+      const w = 277;
+      const hgt = canvas.height * w / canvas.width;
+      doc.addImage(canvas.toDataURL('image/jpeg', 0.92), 'JPEG', 10, 10, w, Math.min(hgt, 190));
+    }
+  } finally {
+    host.remove();
+  }
+  return { doc, pageCount: pages.length };
+}
+
 function render() {
   const job = document.getElementById('job').value;
   const rows = ROWS.filter(r => val(r, '分倉批號') === job && (val(r, '狀態') === '' || val(r, '狀態') === '未送'));
@@ -278,11 +390,26 @@ function render() {
     if (rs.length === 0) { continue; }
     const orders = new Set(rs.map(r => val(r, '銷售訂單編號'))).size;
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td>' + ymd + '_' + f.name + '.xlsx</td><td>' + orders + '</td><td>' + rs.length + '</td><td></td>';
+    tr.innerHTML = '<td>' + ymd + '_' + f.name + '.' + (f.ext || 'xlsx') + '</td><td>' + orders + '</td><td>' + rs.length + '</td><td></td>';
     const b = document.createElement('button');
     b.textContent = '下載';
     b.onclick = () => download(f, rs, ymd);
     tr.lastChild.appendChild(b);
+    tb.appendChild(tr);
+  }
+  if (tb.children.length > 1) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td colspan="3"><b>全部檔案（含協洋訂購單 PDF）</b></td><td></td>';
+    const all = document.createElement('button');
+    all.textContent = '全部下載';
+    all.onclick = () => {
+      let i = 0;
+      for (const f of FILES) {
+        const rs = rowsOf(f, rows);
+        if (rs.length) { setTimeout(() => download(f, rs, ymd), 600 * i++); }
+      }
+    };
+    tr.lastChild.appendChild(all);
     tb.appendChild(tr);
   }
   document.getElementById('list').hidden = false;
