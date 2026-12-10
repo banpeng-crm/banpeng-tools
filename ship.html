@@ -8,10 +8,10 @@
   用途：把 Ragic「出貨明細」（測試 /m2/20）下載的 CSV 或 xlsx，轉成給藍雀、協洋、浤盛的 Excel：
     Backbone出貨明細(富華倉)、Wavebone出貨明細(榮安倉)、富華自取、榮安自取（藍雀格式）
     協洋出貨（大榮格式，14 欄）、協洋每日庫存出統計、浤盛送組清單
-  - 在自己的瀏覽器裡處理，檔案不會上傳到任何地方。讀寫 Excel 用 SheetJS（vendor/xlsx.full.min.js，Apache-2.0，0.18.5）。
+  - 在自己的瀏覽器裡處理，檔案不會上傳到任何地方。讀寫 Excel 用 xlsx-js-style（vendor/xlsx-js-style.bundle.js，SheetJS 0.18.5 加樣式，Apache-2.0）。
   - 只轉「狀態＝未送」的列；有好幾個分倉批號時，用下拉選單選一批。
   - 欄位順序在下面的 LANQUE_COLUMNS、HY_COLUMNS，依 specs/M3-倉庫出貨單產出.md 第 3.1、4.1 節。
-  - 限制：SheetJS 免費版不能寫字型、底色，協洋規則第十節「Arial 10、置中」沒有套用。
+  - 協洋兩個檔依協洋規則第十節：全部儲存格 Arial 10、置中（用 xlsx-js-style）。
   2026-12-09 Claude
 -->
 <style>
@@ -28,7 +28,8 @@
   select { font-size: 15px; padding: 4px; }
   ol { padding-left: 20px; }
 </style>
-<script src="vendor/xlsx.full.min.js"></script>
+<!-- xlsx-js-style 1.2.0（SheetJS 0.18.5 加上儲存格樣式，Apache-2.0），協洋檔要 Arial 10 置中 -->
+<script src="vendor/xlsx-js-style.bundle.js"></script>
 </head>
 <body>
 <h1>M3 出貨明細轉檔</h1>
@@ -187,6 +188,19 @@ function buildLanque(rows) {
   return ws;
 }
 
+/* 協洋規則第十節：全部儲存格 Arial 10、文字置中 */
+function styleArialCenter(ws) {
+  const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+  for (let R = range.s.r; R <= range.e.r; R++) {
+    for (let C = range.s.c; C <= range.e.c; C++) {
+      const ref = XLSX.utils.encode_cell({ r: R, c: C });
+      if (!ws[ref]) { ws[ref] = { t: 's', v: '' }; }
+      ws[ref].s = { font: { name: 'Arial', sz: 10 }, alignment: { horizontal: 'center', vertical: 'center', wrapText: true } };
+    }
+  }
+  return ws;
+}
+
 function buildHy(rows, ymd) {
   const day = ymd.slice(0, 4) + '/' + ymd.slice(4, 6) + '/' + ymd.slice(6, 8);
   const aoa = [HY_COLUMNS.map(c => c[0])];
@@ -239,11 +253,11 @@ function rowsOf(f, rows) {
 function download(f, rows, ymd) {
   let ws;
   if (f.kind === 'lanque') { ws = buildLanque(rows); }
-  else if (f.kind === 'hy') { ws = buildHy(rows, ymd); }
-  else if (f.kind === 'hyStat') { ws = buildHyStat(rows, ymd); }
+  else if (f.kind === 'hy') { ws = styleArialCenter(buildHy(rows, ymd)); }
+  else if (f.kind === 'hyStat') { ws = styleArialCenter(buildHyStat(rows, ymd)); }
   else { ws = buildAsm(rows); }
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, f.kind === 'hyStat' ? '工作表1' : '1');
+  XLSX.utils.book_append_sheet(wb, ws, (f.kind === 'hyStat' || f.kind === 'lanque') ? '工作表1' : '1');
   const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
