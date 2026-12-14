@@ -296,12 +296,21 @@ function download(f, rows, ymd) {
  * 庫存出品項：編號欄合併寫「品號（品名）」，出貨方式＝庫存出，備註＝品號＋訂單備註括號內容。
  * 待確認：客製單（型號、頭枕…分欄）M2 不自動分協洋，這裡不處理；範例右下的公司章沒有放。
  */
+/* 貨品內容「…_製令:WJ40.HWJ40.A4.STG.N2.Q3.M2.K3_顏色:HY-01M, HY-01M」→ { codes: [8], colors: '原文' }；一般品項回 null */
+function hySpec(r) {
+  const m = /_製令:([^_]+)(?:_顏色:([^_]*))?/.exec(val(r, '貨品內容'));
+  if (!m) { return null; }
+  const codes = m[1].split('.');
+  return codes.length === 8 ? { codes, colors: m[2] || '' } : null;
+}
+
 function hyOrderPages(rows, ymd) {
   const groups = {};
   const order = [];
   for (const r of sortRows(rows)) {
     const ch = val(r, '協洋備註').split('_')[0] || val(r, '銷售管道');
-    const key = ch + '_庫存出';
+    // 客製椅（貨品內容有「製令:」）用客製表單：案名只寫管道，和庫存出的單分開（古奇 12/14）
+    const key = hySpec(r) ? ch : ch + '_庫存出';
     if (!groups[key]) { groups[key] = []; order.push(key); }
     groups[key].push(r);
   }
@@ -348,6 +357,16 @@ function hyOrderHtml(pg, ymd, orderer) {
     const inner = [];
     note.replace(/[\[(（]([^\])）]*)[\])）]/g, (m, x) => { if (x.trim()) { inner.push('（' + x.trim() + '）'); } return m; });
     const addr = it.first ? [val(r, '收件人'), val(r, '電話'), val(r, '地址')].filter(x => x).join('\n') : '';
+    const sp = hySpec(r);
+    if (sp) {
+      // 客製表單：編號 8 欄照製令；顏色要依「附件二」對照（待確認），先空白、原文放備註給後勤手填
+      const memo = note.replace(/[\[(（][^\])）]*[\])）]/g, '').trim() || '配送前請電聯';
+      h += '<tr' + cls + '><td>' + (i + 1) + '</td>' + sp.codes.map(c => '<td>' + esc(c) + '</td>').join('') +
+        '<td></td><td></td><td></td><td>' + esc(val(r, '數量')) + '</td><td>電商出貨</td>' +
+        '<td>' + esc(memo) + '<br><span class="red">' + esc((sp.colors ? '顏色：' + sp.colors : '顏色待填') + inner.join('')) + '</span></td>' +
+        '<td class="addr">' + esc(addr) + '</td></tr>';
+      continue;
+    }
     h += '<tr' + cls + '><td>' + (i + 1) + '</td><td colspan="8" class="item">' + esc(val(r, '品號') + (name ? '（' + name + '）' : '')) + '</td>' +
       '<td></td><td></td><td></td><td>' + esc(val(r, '數量')) + '</td><td>庫存出</td>' +
       '<td>' + esc(val(r, '品號')) + (inner.length ? '<br><span class="red">' + esc(inner.join('')) + '</span>' : '') + '</td>' +
