@@ -228,12 +228,15 @@ function buildHy(rows, ymd) {
   return sheetFrom(aoa, [4, 5, 10, 11]);
 }
 
-/* 協洋每日庫存出統計：每個品號一個區塊，標題「品號（品名）」，欄位 下單日期｜案名（管道_收件人）｜數量｜入庫 */
+/* 協洋每日庫存出統計（龜山庫存表的提領帳）：每個品號一個區塊，標題「品號（品名）」，
+   欄位照龜山庫存表 日期｜案名｜入庫｜提領｜出貨註記（12/14 對照 Yen 下載的龜山庫存表），貼上時 5 欄一次對齊。
+   待確認：客製椅（有製令）是訂製、不是提領庫存，先不列；品號對應到龜山庫存表哪張工作表要一份對照表。 */
 function buildHyStat(rows, ymd) {
-  const day = ymd.slice(0, 4) + '/' + ymd.slice(4, 6) + '/' + ymd.slice(6, 8);
+  const day = Number(ymd.slice(0, 4)) + '/' + Number(ymd.slice(4, 6)) + '/' + Number(ymd.slice(6, 8));
   const by = {};
   const order = [];
   for (const r of sortRows(rows)) {
+    if (hySpec(r)) { continue; }
     const k = val(r, '品號');
     if (!by[k]) { by[k] = []; order.push(k); }
     by[k].push(r);
@@ -242,18 +245,18 @@ function buildHyStat(rows, ymd) {
   const merges = [];
   for (const k of order) {
     const name = val(by[k][0], '品名');
-    merges.push({ s: { r: aoa.length, c: 0 }, e: { r: aoa.length, c: 3 } });
-    aoa.push([k + (name ? '（' + name + '）' : ''), '', '', '']);
-    aoa.push(['下單日期', '案名（管道_收件人）', '數量', '入庫']);
+    merges.push({ s: { r: aoa.length, c: 0 }, e: { r: aoa.length, c: 4 } });
+    aoa.push([k + (name ? '（' + name + '）' : ''), '', '', '', '']);
+    aoa.push(['日期', '案名', '入庫', '提領', '出貨註記']);
     for (const r of by[k]) {
       const ch = val(r, '協洋備註').split('_')[0];
-      aoa.push([day, ch + '_' + val(r, '收件人'), Number(val(r, '數量')) || val(r, '數量'), '']);
+      aoa.push([day, ch + '_' + val(r, '收件人'), '', Number(val(r, '數量')) || val(r, '數量'), '']);
     }
-    aoa.push(['', '', '', '']);
+    aoa.push(['', '', '', '', '']);
   }
-  const ws = XLSX.utils.aoa_to_sheet(aoa.length ? aoa : [['沒有協洋的單']]);
+  const ws = XLSX.utils.aoa_to_sheet(aoa.length ? aoa : [['沒有協洋庫存出的單']]);
   ws['!merges'] = merges;
-  ws['!cols'] = [{ wch: 14 }, { wch: 28 }, { wch: 8 }, { wch: 8 }];
+  ws['!cols'] = [{ wch: 12 }, { wch: 28 }, { wch: 8 }, { wch: 8 }, { wch: 16 }];
   return ws;
 }
 
