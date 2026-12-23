@@ -97,7 +97,7 @@ const HY_COLUMNS = [
 ];
 
 const ASM_COLUMNS = [['出貨單號', '出貨單號'], ['銷售訂單編號', '銷售訂單編號'], ['案號', '案號'], ['收件人', '收件人'], ['電話', '電話'],
-  ['地址（倉庫取貨）', '地址'], ['品號', '品號'], ['品名', '品名'], ['數量', '數量'], ['訂單備註', '訂單備註'], ['預約出貨日', '預約出貨日']];
+  ['取貨', '#取貨'], ['送貨地址', '#送貨地址'], ['品號', '品號'], ['品名', '品名'], ['數量', '數量'], ['訂單備註', '訂單備註'], ['預約出貨日', '預約出貨日']];
 
 const FILES = [
   { key: '富華出貨明細', name: 'Backbone出貨明細(富華倉)', kind: 'lanque' },
@@ -262,8 +262,14 @@ function buildHyStat(rows, ymd) {
 
 function buildAsm(rows) {
   const aoa = [ASM_COLUMNS.map(c => c[0])];
-  for (const r of sortRows(rows)) { aoa.push(ASM_COLUMNS.map(c => val(r, c[1]))); }
-  return sheetFrom(aoa, [8]);
+  for (const r of sortRows(rows)) {
+    // 藍雀出貨的單：地址欄是「M/D浤盛取」，客人地址在貨品內容「送貨地址:…」；協洋出貨的單：地址欄就是客人地址
+    const m = /^送貨地址:([\s\S]*)$/.exec(val(r, '貨品內容'));
+    const hy = val(r, '出貨檔') === '協洋出貨';
+    aoa.push(ASM_COLUMNS.map(c => c[1] === '#取貨' ? (hy ? '協洋出貨' : val(r, '出貨檔').slice(0, 2) + ' ' + val(r, '地址'))
+      : c[1] === '#送貨地址' ? (hy ? val(r, '地址') : (m ? m[1] : '')) : val(r, c[1])));
+  }
+  return sheetFrom(aoa, [9]);
 }
 
 function rowsOf(f, rows) {
