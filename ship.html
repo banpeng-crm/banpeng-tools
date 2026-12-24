@@ -82,10 +82,10 @@ const SRC = ['分倉批號', '出貨檔', '排序', '首列', '出貨單號', '�
 const LANQUE_COLUMNS = [
   ['訂單編號*', '出貨單號', true], ['指定通路', '', true], ['收件人姓名*', '收件人', true], ['地址*', '地址', true],
   ['電話*', '電話', true], ['來回件', '來回件', true], ['超商門市店號(超取必填)', '', true], ['訂單金額(超取必填)', '', true],
-  ['是否代收貨款(Y/N)\n(超取付款可不填)', '', true], ['來回件', '', true],
+  ['是否代收貨款(Y/N)\n(超取付款可不填)', '', true], ['來回件', '來回件', true],
   ['品號*', '品號', false], ['品名', '', false], ['倉別', '', false], ['數量*', '數量', false, 'num'],
   ['效期限制(截止日)', '效期', false, 'date'], ['批號', '批號', false], ['單品備註', '', false], ['批號', '批號', false],
-  ['訂單備註', '訂單備註', true], ['到貨日期', '', true], ['內部備註', '', true], ['額外單號', '', true],
+  ['訂單備註', '訂單備註', true], ['到貨日期', '', true], ['內部備註', '#內部備註', true], ['額外單號', '', true],
   ['預約出貨日', '預約出貨日', true, 'ymd']
 ];
 
@@ -180,11 +180,20 @@ function sheetFrom(aoa, numCols) {
   return ws;
 }
 
+/* 藍雀「內部備註」：指定出貨日、假日配送（班朋 12/23 會議第 4、15 題） */
+function innerNote(r) {
+  const out = [];
+  const m = /^\d{4}[\/-](\d{1,2})[\/-](\d{1,2})/.exec(val(r, '預約出貨日'));
+  if (m) { out.push('指定出貨日' + Number(m[1]) + '/' + Number(m[2])); }
+  if (val(r, '假日配送') !== '') { out.push('假日配送'); }
+  return out.join('、');
+}
+
 function buildLanque(rows) {
   const aoa = [LANQUE_COLUMNS.map(c => c[0])];
   for (const r of sortRows(rows)) {
     const first = val(r, '首列') === '是';
-    aoa.push(LANQUE_COLUMNS.map(c => (c[1] === '' || (c[2] && !first)) ? '' : val(r, c[1])));
+    aoa.push(LANQUE_COLUMNS.map(c => (c[1] === '' || (c[2] && !first)) ? '' : c[1] === '#內部備註' ? innerNote(r) : val(r, c[1])));
   }
   const ws = sheetFrom(aoa, []);
   LANQUE_COLUMNS.forEach((c, C) => {
@@ -263,17 +272,21 @@ function buildHyStat(rows, ymd) {
 function buildAsm(rows) {
   const aoa = [ASM_COLUMNS.map(c => c[0])];
   for (const r of sortRows(rows)) {
-    // 藍雀出貨的單：地址欄是「M/D浤盛取」，客人地址在貨品內容「送貨地址:…」；協洋出貨的單：地址欄就是客人地址
-    const m = /^送貨地址:([\s\S]*)$/.exec(val(r, '貨品內容'));
+    // 藍雀出貨的單：地址欄是「客人地址（M/D浤盛取）」，拆成兩欄；協洋出貨的單：地址欄就是客人地址
+    const m = /^([\s\S]*)（([^（）]*浤盛取)）$/.exec(val(r, '地址'));
     const hy = val(r, '出貨檔') === '協洋出貨';
-    aoa.push(ASM_COLUMNS.map(c => c[1] === '#取貨' ? (hy ? '協洋出貨' : val(r, '出貨檔').slice(0, 2) + ' ' + val(r, '地址'))
-      : c[1] === '#送貨地址' ? (hy ? val(r, '地址') : (m ? m[1] : '')) : val(r, c[1])));
+    aoa.push(ASM_COLUMNS.map(c => c[1] === '#取貨' ? (hy ? '協洋出貨' : val(r, '出貨檔').slice(0, 2) + ' ' + (m ? m[2] : '浤盛取'))
+      : c[1] === '#送貨地址' ? (m ? m[1] : val(r, '地址')) : val(r, c[1])));
   }
   return sheetFrom(aoa, [9]);
 }
 
+function isPickup(r) { return ['自取', '送組'].indexOf(val(r, '出貨方式')) >= 0; }
+
 function rowsOf(f, rows) {
   if (f.key === '*送組') { return rows.filter(r => val(r, '出貨方式') === '送組'); }
+  // 協洋的自取、送組單和宅配分開給（12/23 會議）：不進大榮格式，只進訂購單
+  if (f.kind === 'hy') { return rows.filter(r => val(r, '出貨檔') === f.key && !isPickup(r)); }
   return rows.filter(r => val(r, '出貨檔') === f.key);
 }
 
@@ -313,13 +326,32 @@ function hySpec(r) {
   return codes.length === 8 ? { codes, colors: m[2] || '' } : null;
 }
 
+/*
+ * 顏色原文 → [頭枕, 椅背, 椅座]（Yen 12/24 附件二：HH02(HOA-01,HOA-01) → 三欄都是 HOA-01）。
+ * 1 個 → 三欄同色；2 個 → 第 1 個＝頭枕和椅背、第 2 個＝椅座；3 個 → 頭枕、椅背、椅座（古奇 12/23 會議第 6 題）。
+ * 對不出來回 null，三欄留白、原文放備註。
+ */
+function hyColors(text) {
+  const t = String(text || '').split(/[,，、]/).map(x => (/^[A-Za-z0-9][A-Za-z0-9\-－]*/.exec(x.trim()) || [''])[0]);
+  if (t.some(x => !x)) { return null; }
+  if (t.length === 1) { return [t[0], t[0], t[0]]; }
+  if (t.length === 2) { return [t[0], t[0], t[1]]; }
+  return t.length === 3 ? t : null;
+}
+
+function pickupCase(r, ch) {
+  const m = /^\d{4}[\/-](\d{1,2})[\/-](\d{1,2})/.exec(val(r, '預約出貨日'));
+  return (val(r, '出貨方式') === '送組' ? '浤盛' : '') + (m ? Number(m[1]) + '/' + Number(m[2]) : '') + '自取_' + ch + '_' + val(r, '收件人');
+}
+
 function hyOrderPages(rows, ymd) {
   const groups = {};
   const order = [];
   for (const r of sortRows(rows)) {
     const ch = val(r, '協洋備註').split('_')[0] || val(r, '銷售管道');
     // 客製椅（貨品內容有「製令:」）用客製表單：案名只寫管道，和庫存出的單分開（古奇 12/14）
-    const key = hySpec(r) ? ch : ch + '_庫存出';
+    // 自取、送組一張單一頁，案名照班朋 12/22 訂購單「浤盛1/5自取_展廳_姓名」
+    const key = isPickup(r) ? pickupCase(r, ch) : hySpec(r) ? ch : ch + '_庫存出';
     if (!groups[key]) { groups[key] = []; order.push(key); }
     groups[key].push(r);
   }
@@ -367,18 +399,24 @@ function hyOrderHtml(pg, ymd, orderer) {
     note.replace(/[\[(（]([^\])）]*)[\])）]/g, (m, x) => { if (x.trim()) { inner.push('（' + x.trim() + '）'); } return m; });
     const addr = it.first ? [val(r, '收件人'), val(r, '電話'), val(r, '地址')].filter(x => x).join('\n') : '';
     const sp = hySpec(r);
+    // 待確認：自取、送組的出貨方式先寫「成椅取」（12/22 訂購單範例寫「上下蓋／成椅取」，「上下蓋」何時要寫未知）
+    const pick = isPickup(r);
+    const boxNote = val(r, '出貨方式') === '送組' ? '[外箱標註：送組_' + val(r, '收件人') + ']' : '';
     if (sp) {
-      // 客製表單：編號 8 欄照製令；顏色要依「附件二」對照（待確認），先空白、原文放備註給後勤手填
-      const memo = note.replace(/[\[(（][^\])）]*[\])）]/g, '').trim() || '配送前請電聯';
+      // 客製表單：編號 8 欄照製令；顏色三欄見 hyColors；對不出來、或原文另有文字說明時，原文放備註給後勤核對
+      const memo = boxNote || note.replace(/[\[(（][^\])）]*[\])）]/g, '').trim() || (pick ? '' : '配送前請電聯');
+      const co = hyColors(sp.colors);
+      const extra = /[^A-Za-z0-9\-－,，、\s]/.test(sp.colors);
+      const colorNote = !sp.colors ? '顏色待填' : !co ? '顏色請人工填：' + sp.colors : extra ? '顏色：' + sp.colors : '';
       h += '<tr' + cls + '><td>' + (i + 1) + '</td>' + sp.codes.map(c => '<td>' + esc(c) + '</td>').join('') +
-        '<td></td><td></td><td></td><td>' + esc(val(r, '數量')) + '</td><td>電商出貨</td>' +
-        '<td>' + esc(memo) + '<br><span class="red">' + esc((sp.colors ? '顏色：' + sp.colors : '顏色待填') + inner.join('')) + '</span></td>' +
+        (co || ['', '', '']).map(c => '<td>' + esc(c) + '</td>').join('') + '<td>' + esc(val(r, '數量')) + '</td><td>' + (pick ? '成椅取' : '電商出貨') + '</td>' +
+        '<td>' + esc(memo) + '<br><span class="red">' + esc(colorNote + inner.join('')) + '</span></td>' +
         '<td class="addr">' + esc(addr) + '</td></tr>';
       continue;
     }
     h += '<tr' + cls + '><td>' + (i + 1) + '</td><td colspan="8" class="item">' + esc(val(r, '品號') + (name ? '（' + name + '）' : '')) + '</td>' +
-      '<td></td><td></td><td></td><td>' + esc(val(r, '數量')) + '</td><td>庫存出</td>' +
-      '<td>' + esc(val(r, '品號')) + (inner.length ? '<br><span class="red">' + esc(inner.join('')) + '</span>' : '') + '</td>' +
+      '<td></td><td></td><td></td><td>' + esc(val(r, '數量')) + '</td><td>' + (pick ? '成椅取' : '庫存出') + '</td>' +
+      '<td>' + esc(val(r, '品號')) + (boxNote ? '<br>' + esc(boxNote) : '') + (inner.length ? '<br><span class="red">' + esc(inner.join('')) + '</span>' : '') + '</td>' +
       '<td class="addr">' + esc(addr) + '</td></tr>';
   }
   return h + '</table>';
