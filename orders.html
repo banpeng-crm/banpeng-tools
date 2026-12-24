@@ -51,7 +51,8 @@
 'use strict';
 // 輸出欄位 = Ragic「平台訂單暫存」（/m2/8）的欄位名稱
 const OUT_COLS = ['來源平台', '平台訂單編號', '訂單日期', '收件人', '電話', '地址', '出貨方式', '平台商品編號', '平台商品規格',
-  '平台品名', '數量', '單價', '備註', '商品販售代號', '平台訂單狀態', '平台出貨狀態'];
+  '平台品名', '數量', '單價', '備註', '商品販售代號', '平台訂單狀態', '平台出貨狀態',
+  '平台折扣金額', '平台運費', '平台訂單總額'];
 
 /*
  * 各平台：怎麼認（標題裡要有的欄位）、標題在第幾列之內、每個輸出欄位從哪些原始欄位來（多個就用空白接起來）。
@@ -77,7 +78,9 @@ const PLATFORMS = [
   { name: 'CyberBiz', must: ['SKU', '商品款式', '出貨狀態'],
     map: { '平台訂單編號': ['訂單編號'], '訂單日期': ['時間'], '收件人': ['收件人名稱'], '電話': ['收件人電話'], '地址': ['收件人地址'],
       '出貨方式': ['出貨方式'], '平台商品編號': ['SKU'], '平台商品規格': ['商品款式'], '平台品名': ['商品名稱'], '數量': ['數量'],
-      '單價': ['商品售價'], '備註': ['備註'], '平台訂單狀態': ['訂單狀態'], '平台出貨狀態': ['出貨狀態'] },
+      '單價': ['商品售價'], '備註': ['備註'], '平台訂單狀態': ['訂單狀態'], '平台出貨狀態': ['出貨狀態'],
+      '平台運費': ['運費'], '平台訂單總額': ['總額'] },
+    subtotal: '小計',
     optional: { '商品販售代號': ['廠商編號'] } },
   // 其他來源訂單範本.xlsx：「來源」填 Ragic 銷售管道名稱（Line、員工購買…），直接填商品販售代號
   { name: '其他', must: ['來源', '來源訂單編號', '商品販售代號'],
@@ -208,9 +211,30 @@ function convert(name, rows) {
     if (p.name === '其他' && out['來源平台'] === '') { f.problems.push('第 ' + (r + 1) + ' 列「來源」空白'); }
     f.rows.push(out);
   }
+  if (p.subtotal) { orderDiscount(f, rows, d, p, orderCol); }
   if (skippedKeys) { f.notes.push('略過英文欄位鍵 ' + skippedKeys + ' 列'); }
   if (f.rows.length === 0) { f.problems.push('沒有訂單資料'); }
   return f;
+}
+
+/* CyberBiz 折扣金額＝各品項小計加總＋運費－總額（優惠券、紅利、VIP、店長改價等全部折扣都在裡面，10/30 樣本 127 張單全部吻合） */
+function orderDiscount(f, rows, d, p, orderCol) {
+  const num = (v) => Number(cellText(v).replace(/[$,]/g, '')) || 0;
+  const subCol = colIndex(d.hdr, p.subtotal);
+  if (subCol < 0) { f.problems.push('缺少欄位：' + p.subtotal); return; }
+  const sum = {};
+  for (let r = d.headerRow + 1; r < rows.length; r++) {
+    const no = orderCol >= 0 && rows[r] ? cellText(rows[r][orderCol]) : '';
+    if (no !== '') { sum[no] = (sum[no] || 0) + num(rows[r][subCol]); }
+  }
+  const wrong = {};
+  for (const o of f.rows) {
+    const no = o['平台訂單編號'];
+    const disc = Math.round((sum[no] + num(o['平台運費']) - num(o['平台訂單總額'])) * 100) / 100;
+    if (disc < 0) { wrong[no] = true; }
+    o['平台折扣金額'] = disc > 0 ? String(disc) : '0';
+  }
+  if (Object.keys(wrong).length) { f.notes.push('總額比商品加運費還高，折扣先填 0，請人工核對：' + Object.keys(wrong).join('、')); }
 }
 
 async function readFile(file) {
