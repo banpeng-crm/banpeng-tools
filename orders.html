@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>M2 平台訂單整理（原始匯出檔 → 一個 CSV）</title>
 <!--
-  用途：把 momo（xls）、PChome（UTF-16 CSV，第 1 列是警語）、好市多（xlsx）、CyberBiz（xlsx）的原始訂單匯出檔，
+  用途：把 momo（xls）、PChome（UTF-16 CSV，第 1 列是警語）、好市多（xlsx）、CyberBiz（xlsx）、蝦皮（xlsx）的原始訂單匯出檔，
   以及班朋自己填的「其他來源訂單範本.xlsx」，整理成一個 Ragic「平台訂單暫存」可以直接匯入的 CSV。
   - 在自己的瀏覽器裡處理，檔案不會上傳到任何地方。讀 xls／xlsx 用 SheetJS（vendor/xlsx.full.min.js，Apache-2.0，0.18.5），和本頁放在一起，不連外部網路。
   - 輸出：UTF-8（不加 BOM）、第一列是「平台訂單暫存」的欄位名稱、日期 yyyy/MM/dd、PChome 的 ="…" 已拿掉。
@@ -33,7 +33,7 @@
 <p class="sub">平台後台匯出的原始檔直接丟進來，不用另存 CSV、不用刪警語列。可以一次丟好幾個平台。</p>
 
 <ol>
-  <li>把要匯入的檔案一起拖進下面的框（momo xls、PChome csv、好市多 xlsx、CyberBiz xlsx、其他來源訂單範本 xlsx 都可以）。</li>
+  <li>把要匯入的檔案一起拖進下面的框（momo xls、PChome csv、好市多 xlsx、CyberBiz xlsx、蝦皮 xlsx、其他來源訂單範本 xlsx 都可以）。</li>
   <li>看表格裡每個檔案認出來的平台和列數對不對。</li>
   <li>按「下載整理檔」，到 Ragic「平台訂單暫存 → 工具 → 從檔案匯入資料」選範本「M2 平台訂單（整理後）」上傳。</li>
 </ol>
@@ -57,7 +57,7 @@ const OUT_COLS = ['來源平台', '平台訂單編號', '訂單日期', '收件�
 /*
  * 各平台：怎麼認（標題裡要有的欄位）、標題在第幾列之內、每個輸出欄位從哪些原始欄位來（多個就用空白接起來）。
  * 欄位名稱比對前會拿掉空白和換行，momo 的「配送狀態\n(說明參考Desc)」只要寫開頭「配送狀態」。
- * 依據：2026-10-30 四個平台的原始匯出檔，見 specs/M2-平台訂單匯出格式.md。
+ * 依據：2026-10-30 四個平台的原始匯出檔、2026-12-28 蝦皮遮蔽檔，見 specs/M2-平台訂單匯出格式.md。
  */
 const PLATFORMS = [
   { name: 'momo', must: ['單名編號', '品號', '轉單日'],
@@ -82,6 +82,12 @@ const PLATFORMS = [
       '平台運費': ['運費'], '平台訂單總額': ['總額'] },
     subtotal: '小計',
     optional: { '商品販售代號': ['廠商編號'] } },
+  // 蝦皮：金額、貨號、備註、地址要另外算，見 shopeeRows。收件者電話是 ****，改用蝦皮專線和包裹查詢碼
+  { name: '蝦皮', must: ['蝦皮商品編碼', '商品選項貨號', '成交手續費'],
+    map: { '平台訂單編號': ['訂單編號'], '訂單日期': ['訂單成立日期'], '收件人': ['收件者姓名'], '電話': ['蝦皮專線和包裹查詢碼'], '地址': ['收件地址'],
+      '出貨方式': ['寄送方式'], '平台商品編號': ['蝦皮商品編碼'], '平台商品規格': ['商品選項名稱'], '平台品名': ['商品名稱'], '數量': ['數量'],
+      '單價': ['商品活動價格'], '平台訂單狀態': ['訂單狀態', '退貨 / 退款狀態'], '平台運費': ['買家支付運費'] },
+    after: shopeeRows },
   // 其他來源訂單範本.xlsx：「來源」填 Ragic 銷售管道名稱（Line、員工購買…），直接填商品販售代號
   { name: '其他', must: ['來源', '來源訂單編號', '商品販售代號'],
     map: { '來源平台': ['來源'], '平台訂單編號': ['來源訂單編號'], '訂單日期': ['訂單日期'], '收件人': ['收件人'], '電話': ['電話'], '地址': ['地址'],
@@ -179,7 +185,7 @@ function colIndex(hdr, name) {
 function convert(name, rows) {
   const f = { name, platform: '', rows: [], problems: [], notes: [] };
   const d = detect(rows);
-  if (!d) { f.problems.push('認不出是哪個平台的檔案（標題列對不上 momo、PChome、好市多、CyberBiz、其他來源範本）'); return f; }
+  if (!d) { f.problems.push('認不出是哪個平台的檔案（標題列對不上 momo、PChome、好市多、CyberBiz、蝦皮、其他來源範本）'); return f; }
   const p = d.p; f.platform = p.name;
   if (d.headerRow > 0) { f.notes.push('略過標題前 ' + d.headerRow + ' 列（例如 PChome 的警語）'); }
   const idx = {}; const missing = [];
@@ -196,6 +202,7 @@ function convert(name, rows) {
   if (missing.length) { f.problems.push('缺少欄位：' + missing.join('、')); }
   const orderCol = idx['平台訂單編號'][0];
   let skippedKeys = 0;
+  const srcRows = [];   // 和 f.rows 同順序的原始列
   for (let r = d.headerRow + 1; r < rows.length; r++) {
     const src = rows[r];
     if (!src || src.every((v) => String(v).trim() === '')) { continue; }
@@ -209,9 +216,10 @@ function convert(name, rows) {
     }
     if (p.name !== '其他') { out['來源平台'] = p.name; }
     if (p.name === '其他' && out['來源平台'] === '') { f.problems.push('第 ' + (r + 1) + ' 列「來源」空白'); }
-    f.rows.push(out);
+    f.rows.push(out); srcRows.push(src);
   }
   if (p.subtotal) { orderDiscount(f, rows, d, p, orderCol); }
+  if (p.after && !f.problems.length) { p.after(f, srcRows, d.hdr); }
   if (skippedKeys) { f.notes.push('略過英文欄位鍵 ' + skippedKeys + ' 列'); }
   if (f.rows.length === 0) { f.problems.push('沒有訂單資料'); }
   return f;
@@ -235,6 +243,58 @@ function orderDiscount(f, rows, d, p, orderCol) {
     o['平台折扣金額'] = disc > 0 ? String(disc) : '0';
   }
   if (Object.keys(wrong).length) { f.notes.push('總額比商品加運費還高，折扣先填 0，請人工核對：' + Object.keys(wrong).join('、')); }
+}
+
+/*
+ * 蝦皮：金額算到「賣家實收」，和同仁 12 月在 Ragic 手打的蝦皮單一致（例如牌價 12,880、折扣 2,798、總額 10,082）。
+ *   折扣金額＝賣家負擔優惠券＋賣家負擔蝦幣回饋券＋成交手續費＋其他服務費＋金流與系統處理費
+ *   總額＝各品項活動價格×數量＋買家支付運費－折扣金額
+ * 蝦皮負擔的優惠券、蝦幣折抵由蝦皮補給賣家，不扣。整張單的金額在每一列都重複，只算一次。
+ */
+const SHOPEE_SELLER_COST = ['賣家負擔優惠券', '賣家負擔蝦幣回饋券', '成交手續費', '其他服務費', '金流與系統處理費'];
+const SHOPEE_BUYER_OFF = ['賣家負擔優惠券', '蝦皮負擔優惠券', '蝦幣折抵', '銀行信用卡活動折抵'];
+function shopeeRows(f, srcRows, hdr) {
+  const need = SHOPEE_SELLER_COST.concat(SHOPEE_BUYER_OFF, ['商品總價', '主商品貨號', '商品選項貨號', '城市', '行政區', '最晚出貨日期', '買家備註', '備註']);
+  const missing = need.filter((n, i) => need.indexOf(n) === i && colIndex(hdr, n) < 0);
+  if (missing.length) { f.problems.push('缺少欄位：' + missing.join('、')); return; }
+  const text = (src, n) => { const i = colIndex(hdr, n); return i < 0 ? '' : cellText(src[i]); };
+  const num = (v) => Number(String(v).replace(/[$,]/g, '')) || 0;
+  const round = (n) => Math.round(n * 100) / 100;
+  const sumOf = (src, names) => names.reduce((s, n) => s + num(text(src, n)), 0);
+  const orders = {};
+  const noFee = {}; const check = {}; const store = {}; const noPhone = {};
+  f.rows.forEach((o, k) => {
+    const src = srcRows[k]; const no = o['平台訂單編號'];
+    const g = orders[no] || (orders[no] = { goods: 0, src: src });
+    g.goods += num(o['單價']) * num(o['數量']);
+    if (SHOPEE_SELLER_COST.concat(['商品總價', '買家支付運費']).some((n) => num(text(src, n)) !== num(text(g.src, n)))) { check[no] = true; }
+    // 貨號（販售代號）：先看選項貨號；只填主商品貨號時，沒有選項的商品才用，不然會分不出顏色
+    o['商品販售代號'] = text(src, '商品選項貨號') || (o['平台商品規格'] === '' ? text(src, '主商品貨號') : '');
+    if (text(src, '實際出貨時間') !== '') { o['平台出貨狀態'] = '已出貨'; }
+    if (/^\**$/.test(o['電話'])) { noPhone[no] = true; }
+    // 地址沒寫縣市時補上（郵遞區號後面）
+    const city = text(src, '城市'); const tai = (s) => s.replace(/臺/g, '台');
+    if (city !== '' && tai(o['地址']).indexOf(tai(city)) < 0) {
+      const m = /^(\d{3,6}\s*)?([\s\S]*)$/.exec(o['地址']); const dist = text(src, '行政區');
+      o['地址'] = (m[1] || '') + city + (m[2].indexOf(dist) < 0 ? dist : '') + m[2];
+    }
+    const due = toDate(text(src, '最晚出貨日期'));
+    o['備註'] = [text(src, '買家備註'), text(src, '備註'), due ? '蝦皮最晚出貨日：' + due : ''].filter((s) => s !== '').join(' ');
+    if (o['出貨方式'].indexOf('宅配') < 0) { store[no] = true; }
+  });
+  for (const o of f.rows) {
+    const no = o['平台訂單編號']; const g = orders[no];
+    const cost = round(sumOf(g.src, SHOPEE_SELLER_COST));
+    o['平台折扣金額'] = String(cost);
+    o['平台訂單總額'] = String(round(g.goods + num(o['平台運費']) - cost));
+    if (num(text(g.src, '成交手續費')) === 0) { noFee[no] = true; }
+    if (Math.abs(g.goods - sumOf(g.src, SHOPEE_BUYER_OFF) - num(text(g.src, '商品總價'))) >= 1) { check[no] = true; }
+  }
+  const list = (m) => Object.keys(m).join('、');
+  if (Object.keys(check).length) { f.notes.push('品項價格和商品總價對不起來，請人工核對金額：' + list(check)); }
+  if (Object.keys(noFee).length) { f.notes.push('沒有成交手續費，總額會偏高，請人工核對：' + list(noFee)); }
+  if (Object.keys(store).length) { f.notes.push('不是宅配，請確認怎麼出貨：' + list(store)); }
+  if (Object.keys(noPhone).length) { f.notes.push('沒有蝦皮專線，電話要另外補：' + list(noPhone)); }
 }
 
 async function readFile(file) {
